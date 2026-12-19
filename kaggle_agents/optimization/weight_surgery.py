@@ -405,7 +405,8 @@ def run_surgery(
 
 
 CONTRACT_INSTRUCTIONS = """
-WEIGHT-SURGERY CONTRACT (required for PyTorch neural-network models only; skip it for GBDT/sklearn):
+WEIGHT-SURGERY CONTRACT (required for neural-network models; skip it for GBDT/sklearn):
+Implement any neural network in PyTorch (not TensorFlow/Keras), because the weight editor only reads torch modules.
 After training, also write the directory {surgery_dir} containing:
 1. One state_dict per fold: fold_0.pt, fold_1.pt, ... (torch.save(model.state_dict(), ...)).
 2. entry.py (standalone, importable, no training at import time) defining:
@@ -529,6 +530,14 @@ class WorkerEvaluator:
                 self.proc.kill()
 
 
+def _make_proposer(name: str, seed: int) -> Proposer | None:
+    if name == "random":
+        return RandomProposer(seed)
+    if name == "llm":
+        return LLMProposer(fallback_seed=seed)
+    return None  # "none": contract only, no edits
+
+
 def run_for_component(
     component_name: str,
     working_dir: Path,
@@ -536,34 +545,65 @@ def run_for_component(
     metric: str = "",
     proposer: Proposer | None = None,
 ) -> dict[str, Any] | None:
-    """Run surgery for one component if its contract exists. Never raises."""
+    """
+    Run surgery for one component if its contract exists. Never raises.
+
+    ``WEIGHT_SURGERY_PROPOSER`` may list several proposers, e.g. ``llm,random,none``.
+    All of them search the SAME trained checkpoints (a paired comparison); only
+    the first one's edits are exported to the component's predictions, the
+    others are measured on the held-out confirm half and logged. ``none`` means
+    no edits (the baseline).
+    """
     entry = Path(working_dir) / SURGERY_DIRNAME / component_name / "entry.py"
     if not entry.is_file():
         return None
     cfg = SurgeryConfig()
-    if proposer is None:
-        proposer = RandomProposer(cfg.seed) if cfg.proposer == "random" else LLMProposer()
-    report: dict[str, Any] = {"component": component_name, "proposer": cfg.proposer}
+    names = [n.strip() for n in cfg.proposer.split(",") if n.strip()] or ["llm"]
+    if proposer is not None:
+        names = ["custom"]
+    reports: list[dict[str, Any]] = []
     evaluator = None
     try:
         evaluator = WorkerEvaluator(entry, Path(working_dir), cfg.timeout_s)
-        result = run_surgery(evaluator, proposer, cfg, higher_is_better, metric)
-        report.update(result.to_dict())
+        for idx, name in enumerate(names):
+            report: dict[str, Any] = {"component": component_name, "proposer": name,
+                                      "exported": idx == 0}
+            current = proposer if name == "custom" else _make_proposer(name, cfg.seed)
+            try:
+                if current is None:
+                    report.update({"applied": False, "reason": "baseline (no edits)"})
+                else:
+                    result = run_surgery(
+                        evaluator, current, cfg, higher_is_better, metric, export=idx == 0
+                    )
+                    report.update(result.to_dict())
+                    if idx > 0 and result.applied:
+                        report["applied"] = False
+                        report["reason"] = "shadow run: confirmed but not exported"
+            except Exception as exc:
+                report.update({"applied": False, "reason": f"error: {exc}"[:500]})
+            reports.append(report)
+            if evaluator.proc.poll() is not None:
+                break
     except Exception as exc:
-        report.update({"applied": False, "reason": f"error: {exc}"[:500]})
+        reports.append({"component": component_name, "proposer": names[0],
+                        "applied": False, "reason": f"error: {exc}"[:500]})
     finally:
         if evaluator is not None:
             evaluator.close()
     log = Path(working_dir) / SURGERY_DIRNAME / "reports.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(report, default=str) + "\n")
-    print(
-        f"   🔧 Weight surgery [{component_name}]: {report.get('reason')} "
-        f"(select {report.get('select_before')} -> {report.get('select_after')}, "
-        f"confirm {report.get('confirm_before')} -> {report.get('confirm_after')})"
-    )
-    return report
+        for report in reports:
+            fh.write(json.dumps(report, default=str) + "\n")
+    for report in reports:
+        print(
+            f"   🔧 Weight surgery [{component_name}/{report.get('proposer')}]: "
+            f"{report.get('reason')} (select {report.get('select_before')} -> "
+            f"{report.get('select_after')}, confirm {report.get('confirm_before')} -> "
+            f"{report.get('confirm_after')})"
+        )
+    return reports[0] if reports else None
 
 
 if __name__ == "__main__":  # pragma: no cover

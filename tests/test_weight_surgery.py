@@ -146,3 +146,19 @@ def test_contract_instructions_name_paths(tmp_path):
     assert str(tmp_path / "weight_surgery" / "cnn") in text
     assert "oof_cnn.npy" in text and "evaluate(models, split)" in text
     assert np is not None
+
+
+def test_paired_proposers_share_checkpoints(tmp_path, monkeypatch):
+    torch.manual_seed(0)
+    m = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.Linear(8, 1))
+    d = tmp_path / ws.SURGERY_DIRNAME / "mlp"
+    d.mkdir(parents=True)
+    torch.save(m.state_dict(), d / "fold_0.pt")
+    (d / "entry.py").write_text(ENTRY)
+    monkeypatch.setenv("WEIGHT_SURGERY_ROUNDS", "2")
+    monkeypatch.setenv("WEIGHT_SURGERY_PROPOSER", "random,none")
+    first = ws.run_for_component("mlp", tmp_path, higher_is_better=False)
+    logged = [json.loads(x) for x in (tmp_path / ws.SURGERY_DIRNAME / "reports.jsonl").read_text().splitlines()]
+    assert [r["proposer"] for r in logged] == ["random", "none"]
+    assert logged[0]["exported"] is True and logged[1]["exported"] is False
+    assert first["proposer"] == "random"
