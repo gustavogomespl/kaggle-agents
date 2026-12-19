@@ -38,6 +38,7 @@ from ...core.state import (
     SelfEvaluation,
 )
 from ...optimization import create_optimizer, create_preference_collector
+from ...optimization import weight_surgery
 from ...prompts.templates.developer_prompts import (
     DEVELOPER_CORE_IDENTITY,
     HARD_CONSTRAINTS,
@@ -1463,6 +1464,19 @@ class DeveloperAgent(
             and component.component_type == "model"
             and not getattr(result, "reused_from_cache", False)
         ):
+            if weight_surgery.is_enabled():
+                # Experimental: the agent's LLM edits the trained network in
+                # weight space and rewrites this component's OOF/test
+                # predictions only when a held-out half confirms the gain. The
+                # trusted OOF recomputation below then judges the result.
+                contract = state.get("metric_contract") or {}
+                weight_surgery.run_for_component(
+                    component.name,
+                    Path(state["working_directory"]),
+                    higher_is_better=not bool(contract.get("is_lower_better", False)),
+                    metric=str(contract.get("metric_name", "")),
+                )
+
             exec_result = ExecutionResult(
                 success=result.success,
                 stdout=result.stdout,

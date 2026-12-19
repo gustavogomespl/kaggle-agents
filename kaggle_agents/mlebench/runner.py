@@ -439,7 +439,10 @@ class MLEBenchRunner:
         """Return a stable path component for the active system ablation."""
         toggles = getattr(self.config, "ablation_toggles", None)
         disabled = toggles.disabled_components() if toggles is not None else []
-        return "full" if not disabled else "without-" + "-".join(sorted(disabled))
+        label = "full" if not disabled else "without-" + "-".join(sorted(disabled))
+        from ..optimization.weight_surgery import is_enabled as weight_surgery_enabled
+
+        return label + "+weightsurgery" if weight_surgery_enabled() else label
 
     def _create_run_workspace(
         self,

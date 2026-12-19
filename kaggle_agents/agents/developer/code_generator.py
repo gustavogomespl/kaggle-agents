@@ -2636,6 +2636,14 @@ print(
             cot_guidance = self._format_cot_for_prompt(cot_result)
             requirements = cot_guidance + "\n\n" + requirements
 
+        if component.component_type == "model":
+            from ...optimization import weight_surgery
+
+            if weight_surgery.is_enabled():
+                requirements = requirements + "\n" + weight_surgery.contract_instructions(
+                    component.name, working_dir
+                )
+
         def _generate_with_llm() -> str:
             prompt = compose_generate_prompt(
                 component=component,
