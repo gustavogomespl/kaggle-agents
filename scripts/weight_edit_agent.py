@@ -326,10 +326,10 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         os.environ["DEVELOPER_MODEL"] = model_name
         from kaggle_agents.core.config import get_llm_for_role
 
-        llm = get_llm_for_role("developer", temperature=0.4)
+        llm = get_llm_for_role("developer", temperature=0.4, max_tokens=16000)
     messages = [SystemMessage(content=SYSTEM.format(**info)), HumanMessage(content="Begin.")]
     final, t, llm_errors = False, 0, 0
-    while t < turns and llm_errors < 5:
+    while t < turns and llm_errors < 10:
         t0 = time.time()
         try:
             reply = _invoke(llm, messages, llm_timeout_s)
@@ -343,6 +343,12 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         content = reply.content
         text = content if isinstance(content, str) else "".join(
             p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
+        if not text.strip():  # empty reply (e.g. reasoning used the whole output): retry, no turn spent
+            llm_errors += 1
+            log.append({"llm_error": "empty reply"})
+            print(f"  agent: empty reply {llm_errors}", flush=True)
+            flush_log()
+            continue
         messages.append(AIMessage(content=text))
         code = extract_code(text)
         entry = {"turn": t, "seconds": round(time.time() - t0, 1), "reply": text[-3000:]}
