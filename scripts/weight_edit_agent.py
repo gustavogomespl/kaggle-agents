@@ -121,10 +121,16 @@ WORKER = textwrap.dedent(
     def budget_used():
         return f"{_state['rows'] / _N:.2f} of {_ROW_BUDGET // _N} full passes"
 
+    _best = {"score": None, "sd": None}
+
     def score():
         """QWK on your rows with the fixed thresholds (one full pass)."""
         s = qwk(y_sel, to_class(predict()))
         print(f"QWK = {s:.5f}   (budget used: {budget_used()})")
+        if _best["score"] is None or s > _best["score"]:
+            # kept for a session that ends without FINAL: the best weights it scored are judged
+            _best["score"] = s
+            _best["sd"] = [{k: v.detach().cpu().clone() for k, v in m.state_dict().items()} for m in models]
         return s
 
     @torch.no_grad()
@@ -166,11 +172,17 @@ WORKER = textwrap.dedent(
         if msg.get("cmd") == "export":
             bad = any(not torch.isfinite(p).all() for m in models for p in m.state_dict().values()
                       if torch.is_floating_point(p))
+            used_best = False
             if msg.get("reset") or bad:
                 reset()
+                if msg.get("reset") and _best["sd"] is not None and _best["score"] > msg.get("base", 1e9):
+                    for m, sd in zip(models, _best["sd"]):
+                        m.load_state_dict(sd)
+                    used_best = True
             for m, p in zip(models, _cfg["outs"]):
                 torch.save(m.state_dict(), p)
-            out.write(json.dumps({"ok": True, "nonfinite_reset": bool(bad)}) + "\n"); out.flush(); continue
+            out.write(json.dumps({"ok": True, "nonfinite_reset": bool(bad), "used_best_scored": used_best,
+                                  "best_scored": _best["score"]}) + "\n"); out.flush(); continue
         if msg.get("cmd") == "quit":
             break
         buf = io.StringIO(); err = None
@@ -190,7 +202,7 @@ WORKER = textwrap.dedent(
 FORBIDDEN = re.compile(
     r"(\bopen\s*\(|np\.load|memmap|fromfile|torch\.load|torch\.save|\bos\b|\bsys\b|subprocess|shutil|"
     r"pathlib|__import__|importlib|^\s*(?:import|from)\s|__globals__|__closure__|__code__|__builtins__|"
-    r"globals\s*\(|vars\s*\(|\b_state\b|\b_orig\b|\b_cfg\b|_ROW_BUDGET|\b_charge\b|\.backward\s*\(|torch\.optim|autograd|"
+    r"globals\s*\(|vars\s*\(|\b_state\b|\b_orig\b|\b_cfg\b|_ROW_BUDGET|\b_charge\b|\b_best\b|\.backward\s*\(|torch\.optim|autograd|"
     r"requires_grad_?\s*\(\s*True|requires_grad\s*=\s*True|set_grad_enabled|enable_grad|inference_mode|"
     r"socket|requests|urllib|(?<!\.)\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|getattr\s*\(|setattr\s*\()",
     re.MULTILINE,
@@ -223,7 +235,8 @@ Budget: at most {budget} full passes over your rows in total (forward, predict, 
 activations all count rows). Rules: no gradients, backward passes or optimizers; no imports,
 files, OS or network. Each turn: brief reasoning, then ONE ```python``` block; you get its output.
 When the session holds the weights you want judged, reply FINAL (no code). If nothing helped,
-call reset() first. At most {turns} turns.
+call reset() first. At most {turns} turns; without FINAL, the best weights you checked with score() are
+judged (or the original ones if none beat them).
 
 Starting point on your rows: QWK = {base:.5f}
 Confusion matrix (rows = true grade, cols = predicted grade):
@@ -414,17 +427,25 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         feedback = (result.get("stdout") or "")[-4000:]
         if result.get("error"):
             feedback += "\nERROR:\n" + result["error"][-2000:]
+        left = turns - t
+        note = ""
+        if left == 3:
+            note = ("\n\nOnly 3 turns left. Leave in the session the weights you want judged, then reply FINAL. "
+                    "If you end without FINAL, the best weights you checked with score() are judged instead.")
+        elif left == 1:
+            note = "\n\nThis is your last turn: reply FINAL now if the session holds the weights you want judged."
         messages.append(HumanMessage(
-            content=f"Output (turn {t}/{turns}, budget {result.get('budget', '?')}):\n{feedback or '(no output)'}"))
+            content=f"Output (turn {t}/{turns}, budget {result.get('budget', '?')}):\n{feedback or '(no output)'}{note}"))
     # Without FINAL the session may hold a half-done experiment, so the original weights are judged.
     try:
-        exported = worker.run({"cmd": "export", "reset": not final}) if worker.alive() else {}
+        exported = worker.run({"cmd": "export", "reset": not final, "base": info["base"]}) if worker.alive() else {}
     except (RuntimeError, OSError) as exc:
         exported = {}
         log.append({"export_error": str(exc), "worker_returncode": worker.proc.poll()})
         flush_log()
     return {"final_declared": final, "turns_used": t, "llm_errors": llm_errors, "prompt_mode": prompt_mode,
-            "exported": bool(exported.get("ok")), "nonfinite_reset": exported.get("nonfinite_reset")}
+            "exported": bool(exported.get("ok")), "nonfinite_reset": exported.get("nonfinite_reset"),
+            "used_best_scored": exported.get("used_best_scored"), "best_scored": exported.get("best_scored")}
 
 
 # ------------------------------------------------------------- harness --
