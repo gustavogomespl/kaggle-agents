@@ -91,6 +91,46 @@ Reading:
 Next steps for a paper-grade claim: 10+ seeds, a stronger base model, a grid baseline at the same
 budget, and grading the exported test predictions with `mlebench grade-sample`.
 
+### Agentic editor with full access (`scripts/weight_edit_agent.py`, Dec 20, 2026)
+
+Setup, following the weight-space programming papers (arXiv 2611.26841, 2611.21885) with the
+controls of 2612.07194: per seed, 25% of the images are held out as a test set (grouped by an
+image hash so duplicates stay on one side) and no fold model trains on them. The LLM gets a Python
+session with all 5 fold models (every tensor readable and writable), the out-of-fold (OOF) images
+and labels, forward passes and activation hooks, with every row passed through a model counted
+against a budget of 30 full OOF passes; no gradients, no files, no test data. 25 turns. Every
+method sees the same OOF data and is judged on the test set (5-fold ensemble average), with fixed
+thresholds and with thresholds refit on OOF; deltas against `none`, paired bootstrap 95% CI.
+EfficientNet-B0, 6 epochs, 2471 train / 824 test images per seed.
+
+Test QWK delta against `none`, fixed thresholds [95% CI] / thresholds refit on OOF:
+
+| Method | Seed 42 | Seed 1 | Seed 2 |
+| :--- | :--- | :--- | :--- |
+| none (test QWK) | 0.8594 | 0.8545 | 0.8633 |
+| thresholds refit only | -0.0013 [-0.018, 0.015] | +0.0145 [-0.002, 0.031] | +0.0075 [-0.006, 0.021] |
+| random edits, 30 passes | 0.0000 / -0.0035 | +0.0022 / -0.0052 | +0.0031 / +0.0065 |
+| short fine-tune (grid of 3, BN frozen) | +0.0040 / +0.0082 | +0.0047 / -0.0027 | +0.0059 / +0.0203 [0.005, 0.036] |
+| Gemini 3 Flash, chat history | +0.0053 [-0.001, 0.013] / -0.0037 | +0.0131 [-0.004, 0.030] / +0.0018 | worker crashed |
+| Gemini 3 Flash, single-message history | +0.0013 [-0.004, 0.008] / +0.0019 | not run | not run |
+| Gemini 4 Neon | no edit delivered (3 attempts) | no edit delivered | not run |
+
+Reading:
+- No LLM run beat the simple baselines. Flash's fixed-threshold gains match what refitting the
+  thresholds alone gives (seed 1: +0.0131 vs +0.0145), and shrink to +0.002 once thresholds are
+  refit, so they are mostly calibration of the output scale, not better features.
+- The short gradient fine-tune on the same OOF rows is the only method positive on all three seeds
+  with fixed thresholds; its only CI that excludes zero is seed 2 with refit thresholds (+0.020).
+- Gemini 4 Neon never delivered an edit. Over OpenRouter it returned empty text in most turns of a
+  long multi-turn chat (fixed by sending the session as one message), then analysed for 24 turns
+  (113 min) without declaring FINAL; its edit worker also died silently in the last turn. It was
+  exploring a ridge refit of the final layer on OOF features. Since commit 616c108 the model is
+  warned 3 turns before the end and a session without FINAL is judged on the best weights it
+  checked with score(); no Neon run used that version yet.
+- Runs stopped when the OpenRouter credit ran out (Neon cost roughly US$5-8 per seed by our
+  estimate, as the history grows each turn). Neon on seeds 1, 2 and 42 and Flash on seeds 1 and 2
+  with the single-message history remain to run (`/content/run_v3.sh` in the Colab).
+
 ## Running
 
 ```bash
