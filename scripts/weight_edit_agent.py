@@ -300,8 +300,25 @@ class _FakeLLM:
         return AIMessage(content=text)
 
 
-def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list) -> dict:
+def _invoke(llm, messages, timeout_s: int):
+    """LLM call with a wall-clock limit (a hung request must not stall the run)."""
+    import concurrent.futures as cf
+
+    pool = cf.ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(llm.invoke, messages)
+    try:
+        return fut.result(timeout=timeout_s)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list,
+              log_path: Path | None = None, llm_timeout_s: int = 600) -> dict:
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+    def flush_log():
+        if log_path is not None:
+            log_path.write_text(json.dumps(log, indent=1, default=str))
 
     if model_name == "fake":
         llm = _FakeLLM()
@@ -315,10 +332,12 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
     while t < turns and llm_errors < 5:
         t0 = time.time()
         try:
-            reply = llm.invoke(messages)
-        except Exception as exc:  # noqa: BLE001 - an API hiccup does not cost a turn
+            reply = _invoke(llm, messages, llm_timeout_s)
+        except Exception as exc:  # noqa: BLE001 - an API hiccup or timeout does not cost a turn
             llm_errors += 1
-            log.append({"llm_error": str(exc)[:300]})
+            log.append({"llm_error": f"{type(exc).__name__}: {str(exc)[:300]}"})
+            print(f"  agent: LLM error {llm_errors} ({type(exc).__name__})", flush=True)
+            flush_log()
             time.sleep(15)
             continue
         content = reply.content
@@ -344,6 +363,10 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
             break
         entry.update({"code": code[-4000:], "result": result})
         log.append(entry)
+        flush_log()
+        print(f"  agent turn {t}: {entry['seconds']}s, ok={result.get('ok')}, budget {result.get('budget')}, "
+              f"{(result.get('stdout') or '').strip().splitlines()[-1:] or (result.get('error') or '')[-80:]}",
+              flush=True)
         feedback = (result.get("stdout") or "")[-4000:]
         if result.get("error"):
             feedback += "\nERROR:\n" + result["error"][-2000:]
@@ -614,7 +637,8 @@ def main():
         log: list = []
         t0 = time.time()
         try:
-            extra = run_agent(args.model, worker, info, args.turns, log)
+            extra = run_agent(args.model, worker, info, args.turns, log,
+                              log_path=seed_dir / f"agent_log_{tag}.json")
         finally:
             worker.close()
             (seed_dir / f"agent_log_{tag}.json").write_text(json.dumps(log, indent=1, default=str))
