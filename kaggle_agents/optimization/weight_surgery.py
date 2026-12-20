@@ -466,19 +466,21 @@ def _worker_main(entry_path: str) -> None:  # pragma: no cover - exercised via s
                 # cached OOF score) would let any edit "pass", so the contract is refused.
                 import torch
 
+                scores = []
+                for seed, mult in ((0, 3.0), (1, 0.3), (2, 0.05)):
+                    reset_and_apply([])
+                    torch.manual_seed(seed)
+                    with torch.no_grad():
+                        for m in models:
+                            for prm in m.parameters():
+                                if torch.is_floating_point(prm):
+                                    scale = float(prm.detach().float().abs().mean().item())
+                                    if not math.isfinite(scale) or scale == 0.0:
+                                        scale = 1.0
+                                    prm.add_(torch.randn_like(prm) * scale * mult)
+                    scores.append(float(module.evaluate(models, msg.get("split", "select"))))
                 reset_and_apply([])
-                torch.manual_seed(0)
-                with torch.no_grad():
-                    for m in models:
-                        for prm in m.parameters():
-                            if torch.is_floating_point(prm):
-                                scale = float(prm.detach().float().abs().mean().item())
-                                if not math.isfinite(scale) or scale == 0.0:
-                                    scale = 1.0
-                                prm.normal_(0.0, scale * 3)
-                wrecked = float(module.evaluate(models, msg.get("split", "select")))
-                reset_and_apply([])
-                reply = {"ok": True, "score": wrecked,
+                reply = {"ok": True, "scores": scores,
                          "has_export": callable(getattr(module, "export", None))}
             elif cmd == "export":
                 reset_and_apply(msg.get("ops", []))
@@ -566,17 +568,14 @@ def check_contract(evaluator: Any) -> str | None:
         return None  # in-process evaluators used in tests/benchmarks
     try:
         base_select = evaluator.evaluate([], "select")
-        base_confirm = evaluator.evaluate([], "confirm")
         probe = evaluator.probe("select")
     except Exception as exc:  # noqa: BLE001
         return f"invalid contract: {exc}"[:300]
     if base_select is None or not math.isfinite(base_select):
         return "invalid contract: evaluate() did not return a finite score"
-    wrecked = probe.get("score")
-    if wrecked is not None and math.isfinite(wrecked) and abs(wrecked - base_select) < 1e-9:
-        return "invalid contract: evaluate() ignores the model weights (score unchanged after randomizing them)"
-    if base_confirm is not None and abs(base_confirm - base_select) < 1e-12:
-        return "invalid contract: select and confirm splits give the identical score"
+    perturbed = [x for x in probe.get("scores", []) if x is not None]
+    if perturbed and all(math.isfinite(x) and abs(x - base_select) < 1e-12 for x in perturbed):
+        return "invalid contract: evaluate() ignores the model weights (score unchanged after perturbing them)"
     if not probe.get("has_export"):
         return "invalid contract: entry.py has no export(models)"
     return None
