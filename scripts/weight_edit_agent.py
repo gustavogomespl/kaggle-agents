@@ -313,8 +313,32 @@ def _invoke(llm, messages, timeout_s: int):
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _as_transcript(messages):
+    """One system + one user message holding the whole session.
+
+    Gemini 4 Neon over OpenRouter often returns empty text in long multi-turn chats; the same
+    history sent as a single message gets normal replies.
+    """
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    parts = []
+    for m in messages[1:]:
+        who = "YOU (an earlier turn of yours)" if isinstance(m, AIMessage) else "SESSION"
+        parts.append(f"### {who}\n{m.content}")
+    return [messages[0], HumanMessage(content="The session so far, oldest first:\n\n" + "\n\n".join(parts)
+                                      + "\n\nWrite your next turn now: brief reasoning and ONE ```python``` "
+                                        "block, or FINAL.")]
+
+
+def _compact(text: str, code: str | None) -> str:
+    """What an earlier turn looks like in the history: the start of the reasoning and the code."""
+    head = text if code is None else text.split("```")[0]
+    out = head.strip()[:1500]
+    return out + (f"\n```python\n{code}```" if code else "")
+
+
 def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list,
-              log_path: Path | None = None, llm_timeout_s: int = 600) -> dict:
+              log_path: Path | None = None, llm_timeout_s: int = 600, prompt_mode: str = "transcript") -> dict:
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
     def flush_log():
@@ -333,7 +357,8 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
     while t < turns and llm_errors < 20:
         t0 = time.time()
         try:
-            reply = _invoke(llm, messages, llm_timeout_s)
+            reply = _invoke(llm, _as_transcript(messages) if prompt_mode == "transcript" else messages,
+                            llm_timeout_s)
         except Exception as exc:  # noqa: BLE001 - an API hiccup or timeout does not cost a turn
             llm_errors += 1
             log.append({"llm_error": f"{type(exc).__name__}: {str(exc)[:300]}"})
@@ -356,8 +381,8 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
             continue
         if (messages[-1].content or "").startswith("Your last reply was empty"):
             messages.pop()
-        messages.append(AIMessage(content=text))
         code = extract_code(text)
+        messages.append(AIMessage(content=_compact(text, code) if prompt_mode == "transcript" else text))
         entry = {"turn": t, "seconds": round(time.time() - t0, 1), "reply": text[-3000:]}
         t += 1
         if code is None:
@@ -398,7 +423,7 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         exported = {}
         log.append({"export_error": str(exc), "worker_returncode": worker.proc.poll()})
         flush_log()
-    return {"final_declared": final, "turns_used": t, "llm_errors": llm_errors,
+    return {"final_declared": final, "turns_used": t, "llm_errors": llm_errors, "prompt_mode": prompt_mode,
             "exported": bool(exported.get("ok")), "nonfinite_reset": exported.get("nonfinite_reset")}
 
 
@@ -599,6 +624,8 @@ def main():
     ap.add_argument("--turns", type=int, default=25)
     ap.add_argument("--budget", type=int, default=30, help="full OOF passes for agent and random")
     ap.add_argument("--no-pretrained", action="store_true", help="smoke tests only")
+    ap.add_argument("--prompt-mode", choices=["transcript", "chat"], default="transcript",
+                    help="transcript: whole session in one message each turn (avoids Neon empty replies)")
     args = ap.parse_args()
 
     import pandas as pd
@@ -670,10 +697,11 @@ def main():
         t0 = time.time()
         try:
             extra = run_agent(args.model, worker, info, args.turns, log,
-                              log_path=seed_dir / f"agent_log_{tag}.json")
+                              log_path=seed_dir / f"agent_log_{tag}_{args.prompt_mode}.json",
+                              prompt_mode=args.prompt_mode)
         finally:
             worker.close()
-            (seed_dir / f"agent_log_{tag}.json").write_text(json.dumps(log, indent=1, default=str))
+            (seed_dir / f"agent_log_{tag}_{args.prompt_mode}.json").write_text(json.dumps(log, indent=1, default=str))
             (work / "input.npz").unlink(missing_ok=True)
         extra["minutes"] = round((time.time() - t0) / 60, 1)
         if not extra.get("exported"):
