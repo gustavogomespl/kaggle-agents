@@ -633,6 +633,12 @@ def run_for_component(
                         evaluator, current, cfg, higher_is_better, metric, export=idx == 0
                     )
                     report.update(result.to_dict())
+                    fallbacks = getattr(current, "parse_failures", None)
+                    if fallbacks is not None:
+                        # rounds where the LLM call failed or gave no edits and the
+                        # random fallback proposed instead; non-zero means the
+                        # "llm" arm is partly a random arm.
+                        report["llm_fallback_rounds"] = fallbacks
                     if idx > 0 and result.applied:
                         report["applied"] = False
                         report["reason"] = "shadow run: confirmed but not exported"

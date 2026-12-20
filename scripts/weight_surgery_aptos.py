@@ -208,7 +208,8 @@ def main():
     for r in rows:
         print(f"{r.get('proposer')} | {r.get('evaluations')} | {r.get('select_before')} -> "
               f"{r.get('select_after')} | {r.get('confirm_before')} -> {r.get('confirm_after')} | "
-              f"{json.dumps(r.get('accepted_ops', []))[:300]} | {r.get('reason')}")
+              f"{json.dumps(r.get('accepted_ops', []))[:300]} | {r.get('reason')} | "
+              f"llm_fallback_rounds={r.get('llm_fallback_rounds')}")
     (args.out / "summary.json").write_text(json.dumps(rows, indent=2, default=str))
 
 

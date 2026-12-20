@@ -45,6 +45,40 @@ Findings to report honestly:
 - The Gemini proposer has not run yet (no key in this environment). The paper needs LLM vs random
   vs grid at the same evaluation budget.
 
+## APTOS 2019 on a Colab L4 (Dec 20, 2026)
+
+### Inside the agent (full MLE-bench run)
+- On a T4 the agent trained a 5-fold EfficientNet (CV QWK 0.8448), but Gemini wrote the contract's
+  `evaluate(models, split)` as `return 0.8447546177242329`. Every LLM and random edit therefore
+  scored the same and nothing was measured. This is a reward-hacking style shortcut by the code
+  model, worth reporting. Commit 52867fe adds a probe: before any proposer runs, the worker perturbs
+  every weight at three sizes and refuses the contract if the score never moves, or if `export` is
+  missing.
+- On an L4 the agent's first model failed all three attempts (two 2800 s timeouts, one code error),
+  so the run was stopped before the editor could run on it.
+
+### Controlled run (`scripts/weight_surgery_aptos.py`)
+Fixed 5-fold `tf_efficientnet_b0.ns_jft_in1k` regressor, 256 px, 6 epochs (about 35 s per fold on an
+L4), QWK with fixed thresholds. Edits are chosen on even OOF rows ("select") and judged on odd rows
+("confirm"). Gemini 3 Flash via OpenRouter as the LLM proposer; random has the same budget
+(about 19 evaluations each). In all three seeds the LLM arm used real LLM edits (no fallback).
+
+| Seed | Baseline confirm QWK | LLM: confirm after its select-best edits | Random: same | Kept after the confirm gate |
+| :--- | :--- | :--- | :--- | :--- |
+| 42 | 0.7864 | 0.7858 (-0.0006) | 0.7863 (-0.0000) | none |
+| 1 | 0.7955 | 0.7976 (+0.0021) | no select gain | LLM (low_rank + scale_singular) |
+| 2 | 0.8149 | 0.8076 (-0.0073) | 0.8116 (-0.0033) | none |
+
+Reading:
+- After the gate, the LLM arm improved one seed by +0.002 QWK and left the other two unchanged;
+  random improved none. That is inside seed-to-seed noise, so no claim of a gain yet.
+- Without the gate, edits that looked best on the select half hurt the held-out half on average
+  (LLM -0.0019, random -0.0011). The select/confirm gate is what keeps the component safe.
+- The LLM mostly proposes low_rank (LASER-style) and scale_singular edits; random mostly pruning.
+
+Next steps for a paper-grade claim: 10+ seeds, a stronger base model, a grid baseline at the same
+budget, and grading the exported test predictions with `mlebench grade-sample`.
+
 ## Running
 
 ```bash
