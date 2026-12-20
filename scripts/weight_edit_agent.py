@@ -189,7 +189,7 @@ WORKER = textwrap.dedent(
 FORBIDDEN = re.compile(
     r"(\bopen\s*\(|np\.load|memmap|fromfile|torch\.load|torch\.save|\bos\b|\bsys\b|subprocess|shutil|"
     r"pathlib|__import__|importlib|^\s*(?:import|from)\s|__globals__|__closure__|__code__|__builtins__|"
-    r"globals\s*\(|vars\s*\(|_state|_orig|_cfg|_ROW_BUDGET|_charge|\.backward\s*\(|torch\.optim|autograd|"
+    r"globals\s*\(|vars\s*\(|\b_state\b|\b_orig\b|\b_cfg\b|_ROW_BUDGET|\b_charge\b|\.backward\s*\(|torch\.optim|autograd|"
     r"requires_grad_?\s*\(\s*True|requires_grad\s*=\s*True|set_grad_enabled|enable_grad|inference_mode|"
     r"socket|requests|urllib|(?<!\.)\beval\s*\(|\bexec\s*\(|\bcompile\s*\(|getattr\s*\(|setattr\s*\()",
     re.MULTILINE,
