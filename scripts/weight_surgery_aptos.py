@@ -133,7 +133,7 @@ def train_folds(cache: Path, y, folds, out: Path, arch: str, epochs: int, seed: 
     std = torch.tensor([0.229, 0.224, 0.225], device=dev).view(1, 3, 1, 1)
     for k in range(int(folds.max()) + 1):
         torch.manual_seed(seed + k)
-        tr = np.where(folds != k)[0]
+        tr = np.where((folds != k) & (folds >= 0))[0]  # fold -1 = held-out test rows
         m = timm.create_model(arch, pretrained=pretrained, num_classes=1).to(dev)
         opt = torch.optim.AdamW(m.parameters(), lr=3e-4, weight_decay=1e-4)
         steps = epochs * int(np.ceil(len(tr) / bs))
