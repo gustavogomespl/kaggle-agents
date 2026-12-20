@@ -148,15 +148,7 @@ WORKER = textwrap.dedent(
 
     def param_table(max_rows=400):
         """Every parameter of models[0] with shape and statistics."""
-        results_path = seed_dir / "results.jsonl"
-
-    class _Rows(list):
-        def append(self, r):  # write each result as soon as it exists
-            super().append(r)
-            with results_path.open("a") as fh:
-                fh.write(json.dumps({"seed": args.seed, **r}, default=str) + "\n")
-
-    rows = _Rows()
+        rows = []
         for name, p in models[0].named_parameters():
             w = p.detach().float()
             sd = w.std() if w.numel() > 1 else w.new_tensor(0.0)
@@ -250,7 +242,7 @@ class Worker:
         self.timeout_s = timeout_s
         self.proc = subprocess.Popen([sys.executable, "-I", str(script)], cwd=str(workdir), env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True)
+                                     stderr=open(workdir / "worker_stderr.txt", "w"), text=True)
         self.proc.stdin.write(json.dumps(cfg) + "\n")
         self.proc.stdin.flush()
 
