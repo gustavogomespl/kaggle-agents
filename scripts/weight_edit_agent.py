@@ -274,7 +274,7 @@ class Worker:
 
 
 def extract_code(text: str) -> str | None:
-    m = re.search(r"```(?:python)?\s*\n(.*?)```", text, re.DOTALL)
+    m = re.search(r"```[A-Za-z0-9_+-]*[ \t]*\n(.*?)```", text, re.DOTALL)
     return m.group(1) if m else None
 
 
@@ -349,6 +349,9 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         t += 1
         if code is None:
             log.append(entry)
+            flush_log()
+            print(f"  agent turn {t}: {entry['seconds']}s, no code "
+                  f"({'FINAL' if 'FINAL' in text else repr(text[-80:])})", flush=True)
             if "FINAL" in text:
                 final = True
                 break
