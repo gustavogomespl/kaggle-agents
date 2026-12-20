@@ -148,7 +148,15 @@ WORKER = textwrap.dedent(
 
     def param_table(max_rows=400):
         """Every parameter of models[0] with shape and statistics."""
-        rows = []
+        results_path = seed_dir / "results.jsonl"
+
+    class _Rows(list):
+        def append(self, r):  # write each result as soon as it exists
+            super().append(r)
+            with results_path.open("a") as fh:
+                fh.write(json.dumps({"seed": args.seed, **r}, default=str) + "\n")
+
+    rows = _Rows()
         for name, p in models[0].named_parameters():
             w = p.detach().float()
             sd = w.std() if w.numel() > 1 else w.new_tensor(0.0)
@@ -605,7 +613,15 @@ def main():
     base_models = load_models(args.arch, ckpts, dev)
     base = (predict_oof(base_models, X, folds, dev), predict_test(base_models, X, folds, dev))
     del base_models
-    rows = []
+    results_path = seed_dir / "results.jsonl"
+
+    class _Rows(list):
+        def append(self, r):  # write each result as soon as it exists
+            super().append(r)
+            with results_path.open("a") as fh:
+                fh.write(json.dumps({"seed": args.seed, **r}, default=str) + "\n")
+
+    rows = _Rows()
 
     if "none" in args.methods:
         rows.append(evaluate("none", *base, base, y, folds))
@@ -650,9 +666,6 @@ def main():
         rows.append(evaluate(f"agent:{args.model}", predict_oof(ms, X, folds, dev),
                              predict_test(ms, X, folds, dev), base, y, folds, extra))
 
-    with (seed_dir / "results.jsonl").open("a") as fh:
-        for r in rows:
-            fh.write(json.dumps({"seed": args.seed, **r}, default=str) + "\n")
 
 
 if __name__ == "__main__":
