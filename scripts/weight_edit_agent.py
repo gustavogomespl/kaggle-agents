@@ -135,11 +135,12 @@ WORKER = textwrap.dedent(
         mod = dict(models[k].named_modules())[layer_name]; got = []
         h = mod.register_forward_hook(lambda m, i, o: got.append(o.detach().float().cpu()))
         try:
-            with torch.autocast(DEV, enabled=DEV == "cuda"):
-                models[k](_batch(rows))
+            for s in range(0, len(rows), 64):
+                with torch.autocast(DEV, enabled=DEV == "cuda"):
+                    models[k](_batch(rows[s:s + 64]))
         finally:
             h.remove()
-        return got[0]
+        return torch.cat(got) if got else torch.zeros(0)
 
     def reset():
         """Restore the original trained weights of every fold model."""
@@ -373,8 +374,11 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         try:
             result = ({"ok": False, "stdout": "", "error": f"refused: '{bad.group(0).strip()}' is not allowed here"}
                       if bad else worker.run({"code": code}))
-        except RuntimeError as exc:
-            log.append({**entry, "code": code[-4000:], "worker_error": str(exc)})
+        except (RuntimeError, OSError) as exc:
+            log.append({**entry, "code": code[-4000:], "worker_error": str(exc),
+                        "worker_returncode": worker.proc.poll()})
+            print(f"  agent: worker stopped ({exc}, return code {worker.proc.poll()})", flush=True)
+            flush_log()
             break
         entry.update({"code": code[-4000:], "result": result})
         log.append(entry)
@@ -388,7 +392,12 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         messages.append(HumanMessage(
             content=f"Output (turn {t}/{turns}, budget {result.get('budget', '?')}):\n{feedback or '(no output)'}"))
     # Without FINAL the session may hold a half-done experiment, so the original weights are judged.
-    exported = worker.run({"cmd": "export", "reset": not final}) if worker.alive() else {}
+    try:
+        exported = worker.run({"cmd": "export", "reset": not final}) if worker.alive() else {}
+    except (RuntimeError, OSError) as exc:
+        exported = {}
+        log.append({"export_error": str(exc), "worker_returncode": worker.proc.poll()})
+        flush_log()
     return {"final_declared": final, "turns_used": t, "llm_errors": llm_errors,
             "exported": bool(exported.get("ok")), "nonfinite_reset": exported.get("nonfinite_reset")}
 
