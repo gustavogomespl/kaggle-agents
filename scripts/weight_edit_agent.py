@@ -329,7 +329,7 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
         llm = get_llm_for_role("developer", temperature=0.4, max_tokens=16000)
     messages = [SystemMessage(content=SYSTEM.format(**info)), HumanMessage(content="Begin.")]
     final, t, llm_errors = False, 0, 0
-    while t < turns and llm_errors < 10:
+    while t < turns and llm_errors < 20:
         t0 = time.time()
         try:
             reply = _invoke(llm, messages, llm_timeout_s)
@@ -348,7 +348,13 @@ def run_agent(model_name: str, worker: Worker, info: dict, turns: int, log: list
             log.append({"llm_error": "empty reply"})
             print(f"  agent: empty reply {llm_errors}", flush=True)
             flush_log()
+            if not (messages[-1].content or "").startswith("Your last reply was empty"):
+                # Some reasoning models end a turn after thinking with no text; a nudge helps more than a resend.
+                messages.append(HumanMessage(content="Your last reply was empty. Write your brief reasoning "
+                                                     "and ONE ```python``` block now, or FINAL."))
             continue
+        if (messages[-1].content or "").startswith("Your last reply was empty"):
+            messages.pop()
         messages.append(AIMessage(content=text))
         code = extract_code(text)
         entry = {"turn": t, "seconds": round(time.time() - t0, 1), "reply": text[-3000:]}
