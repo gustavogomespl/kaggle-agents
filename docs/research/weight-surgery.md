@@ -69,6 +69,18 @@ L4), QWK with fixed thresholds. Edits are chosen on even OOF rows ("select") and
 | 1 | 0.7955 | 0.7976 (+0.0021) | no select gain | LLM (low_rank + scale_singular) |
 | 2 | 0.8149 | 0.8076 (-0.0073) | 0.8116 (-0.0033) | none |
 
+#### Same checkpoints, Gemini 4 Neon as the proposer (`google/gemini-4-neon` via OpenRouter)
+
+| Seed | Baseline confirm QWK | Gemini 4 Neon | Gemini 3 Flash | Random | Kept after the gate |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 42 | 0.7864 | 0.7759 (-0.0105) | 0.7858 (-0.0006) | 0.7863 (-0.0000) | none |
+| 1 | 0.7955 | 0.7987 (+0.0032) | 0.7976 (+0.0021) | no select gain | Neon / Flash |
+| 2 | 0.8149 | 0.8143 (-0.0006) | 0.8076 (-0.0073) | 0.8116 (-0.0033) | none |
+
+Neon behaves like Flash: it prefers low_rank on squeeze-excitation layers, wins on the same seed
+(+0.003 after the gate) and fails on the other two. Ungated means: Neon -0.0026, Flash -0.0019,
+random -0.0011. A larger model did not make the editor reliable on this setup.
+
 Reading:
 - After the gate, the LLM arm improved one seed by +0.002 QWK and left the other two unchanged;
   random improved none. That is inside seed-to-seed noise, so no claim of a gain yet.
