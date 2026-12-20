@@ -411,7 +411,9 @@ After training, also write the directory {surgery_dir} containing:
 1. One state_dict per fold: fold_0.pt, fold_1.pt, ... (torch.save(model.state_dict(), ...)).
 2. entry.py (standalone, importable, no training at import time) defining:
    - load_models() -> list[torch.nn.Module]: rebuild the architecture, load each fold_k.pt, .eval(), on CPU or CUDA.
-   - evaluate(models, split) -> float: split is "select" or "confirm". For each fold model, predict ITS OWN
+   - evaluate(models, split) -> float: MUST run inference with the given models every call (never return a
+     stored or hard-coded score; the harness randomizes the weights and checks that the score changes).
+     split is "select" or "confirm". For each fold model, predict ITS OWN
      validation rows; then score only the rows whose position in the full OOF array is even ("select") or
      odd ("confirm") with the competition metric. Return a float. Use the same fold assignment as training.
    - export(models) -> None: recompute and overwrite {oof_path} and {test_path} (same shapes/format as the
@@ -458,6 +460,26 @@ def _worker_main(entry_path: str) -> None:  # pragma: no cover - exercised via s
             elif cmd == "evaluate":
                 reset_and_apply(msg.get("ops", []))
                 reply = {"ok": True, "score": float(module.evaluate(models, msg["split"]))}
+            elif cmd == "probe":
+                # Sanity check of the generated evaluate(): wreck every weight and the
+                # score must move. An evaluate() that ignores the models (e.g. returns a
+                # cached OOF score) would let any edit "pass", so the contract is refused.
+                import torch
+
+                reset_and_apply([])
+                torch.manual_seed(0)
+                with torch.no_grad():
+                    for m in models:
+                        for prm in m.parameters():
+                            if torch.is_floating_point(prm):
+                                scale = float(prm.detach().float().abs().mean().item())
+                                if not math.isfinite(scale) or scale == 0.0:
+                                    scale = 1.0
+                                prm.normal_(0.0, scale * 3)
+                wrecked = float(module.evaluate(models, msg.get("split", "select")))
+                reset_and_apply([])
+                reply = {"ok": True, "score": wrecked,
+                         "has_export": callable(getattr(module, "export", None))}
             elif cmd == "export":
                 reset_and_apply(msg.get("ops", []))
                 module.export(models)
@@ -520,6 +542,9 @@ class WorkerEvaluator:
     def export(self, ops):
         self._call({"cmd": "export", "ops": ops})
 
+    def probe(self, split: str = "select") -> dict[str, Any]:
+        return self._call({"cmd": "probe", "split": split})
+
     def close(self):
         try:
             self._call({"cmd": "quit"}) if self.proc.poll() is None else None
@@ -528,6 +553,33 @@ class WorkerEvaluator:
         finally:
             if self.proc.poll() is None:
                 self.proc.kill()
+
+
+def check_contract(evaluator: Any) -> str | None:
+    """Return a reason string if the generated entry.py cannot be trusted, else None.
+
+    Catches the failure seen on aptos2019 (Dec 2026): the LLM wrote
+    ``def evaluate(models, split): return 0.8447...`` -- a constant -- so every
+    edit scored the same and the comparison measured nothing.
+    """
+    if not hasattr(evaluator, "probe"):
+        return None  # in-process evaluators used in tests/benchmarks
+    try:
+        base_select = evaluator.evaluate([], "select")
+        base_confirm = evaluator.evaluate([], "confirm")
+        probe = evaluator.probe("select")
+    except Exception as exc:  # noqa: BLE001
+        return f"invalid contract: {exc}"[:300]
+    if base_select is None or not math.isfinite(base_select):
+        return "invalid contract: evaluate() did not return a finite score"
+    wrecked = probe.get("score")
+    if wrecked is not None and math.isfinite(wrecked) and abs(wrecked - base_select) < 1e-9:
+        return "invalid contract: evaluate() ignores the model weights (score unchanged after randomizing them)"
+    if base_confirm is not None and abs(base_confirm - base_select) < 1e-12:
+        return "invalid contract: select and confirm splits give the identical score"
+    if not probe.get("has_export"):
+        return "invalid contract: entry.py has no export(models)"
+    return None
 
 
 def _make_proposer(name: str, seed: int) -> Proposer | None:
@@ -565,6 +617,11 @@ def run_for_component(
     evaluator = None
     try:
         evaluator = WorkerEvaluator(entry, Path(working_dir), cfg.timeout_s)
+        problem = check_contract(evaluator)
+        if problem:
+            names = []
+            reports.append({"component": component_name, "proposer": "contract",
+                            "applied": False, "reason": problem})
         for idx, name in enumerate(names):
             report: dict[str, Any] = {"component": component_name, "proposer": name,
                                       "exported": idx == 0}

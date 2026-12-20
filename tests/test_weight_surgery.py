@@ -108,8 +108,9 @@ ENTRY = textwrap.dedent('''
         m.load_state_dict(torch.load(HERE / "fold_0.pt"))
         return [m.eval()]
     def evaluate(models, split):
+        x = torch.ones(1, 4) if split == "select" else torch.full((1, 4), 2.0)
         with torch.no_grad():
-            return float(models[0](torch.ones(1, 4)).abs().item())
+            return float(models[0](x).abs().item())
     def export(models):
         (HERE / "exported.json").write_text("ok")
 ''')
@@ -135,6 +136,25 @@ def test_worker_end_to_end(tmp_path, monkeypatch):
 class ScaleDownProposer:
     def propose(self, summary, history, k):
         return [{"op": "scale", "layer": summary["layers"][-1]["layer"], "factor": 0.5}]
+
+
+def test_constant_evaluate_is_rejected(tmp_path, monkeypatch):
+    """The aptos2019 failure: evaluate() returned a hard-coded number."""
+    torch.manual_seed(0)
+    m = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.Linear(8, 1))
+    d = tmp_path / ws.SURGERY_DIRNAME / "mlp"
+    d.mkdir(parents=True)
+    torch.save(m.state_dict(), d / "fold_0.pt")
+    cheat = ENTRY.split("def evaluate")[0] + (
+        "def evaluate(models, split):\n    return 0.8447546177242329\n"
+        "def export(models):\n    pass\n")
+    (d / "entry.py").write_text(cheat)
+    monkeypatch.setenv("WEIGHT_SURGERY_PROPOSER", "llm,random,none")
+    report = ws.run_for_component("mlp", tmp_path, higher_is_better=True)
+    assert report["proposer"] == "contract" and report["applied"] is False
+    assert "invalid contract" in report["reason"]
+    logged = (tmp_path / ws.SURGERY_DIRNAME / "reports.jsonl").read_text().splitlines()
+    assert len(logged) == 1  # no proposer ran
 
 
 def test_missing_contract_is_noop(tmp_path):
