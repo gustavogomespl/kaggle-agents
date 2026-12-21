@@ -632,6 +632,72 @@ def finetune(arch, ckpts, X, y, folds, dev, grid=((20, 1e-5), (40, 2e-5), (80, 3
     return best[1], best[2], best[3]
 
 
+def _features(m, X, idx, dev, bs=64):
+    """Pre-logit features (input of the final Linear layer)."""
+    import torch
+
+    mean = torch.tensor([0.485, 0.456, 0.406], device=dev).view(1, 3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225], device=dev).view(1, 3, 1, 1)
+    out = []
+    with torch.no_grad():
+        for s in range(0, len(idx), bs):
+            xb = torch.from_numpy(np.ascontiguousarray(X[idx[s:s + bs]])).to(dev)
+            xb = (xb.permute(0, 3, 1, 2).float() / 255.0 - mean) / std
+            with torch.autocast(dev, enabled=dev == "cuda"):
+                f = m.forward_head(m.forward_features(xb), pre_logits=True)
+            out.append(f.float().cpu().numpy())
+    return np.concatenate(out).astype(np.float64)
+
+
+def _ridge_fit(F, y, lam, w0, b0):
+    """min ||F w + b - y||^2 + lam ||w - w0||^2 (intercept free). Returns (w, b)."""
+    fm, ym = F.mean(0), y.mean()
+    Fc = F - fm
+    A = Fc.T @ Fc + lam * np.eye(F.shape[1])
+    w = w0 + np.linalg.solve(A, Fc.T @ (y - ym - Fc @ w0))
+    return w, float(ym - fm @ w)
+
+
+def ridge_head(arch, ckpts, X, y, folds, dev, prior, n_inner=5, seed=0):
+    """Closed-form baseline, no LLM: refit each fold model's final Linear layer by ridge on that
+    model's own OOF rows (rows it never trained on). prior=True shrinks toward the trained head,
+    prior=False toward zero. The penalty is picked by inner CV (MSE); OOF predictions are the inner
+    cross-fitted ones, so OOF is not in-sample; test uses the head fit on all of the fold's rows."""
+    from sklearn.model_selection import KFold, StratifiedKFold
+
+    models = load_models(arch, ckpts, dev)
+    te = np.where(folds < 0)[0]
+    oof = np.full(len(folds), np.nan)
+    test = np.zeros(len(te))
+    chosen = []
+    for k, m in enumerate(models):
+        rows = np.where(folds == k)[0]
+        F, Ft, yk = _features(m, X, rows, dev), _features(m, X, te, dev), y[rows].astype(np.float64)
+        w0 = m.get_classifier().weight.detach().double().cpu().numpy().ravel() if prior else np.zeros(F.shape[1])
+        b0 = float(m.get_classifier().bias.detach().double().cpu()) if prior else 0.0
+        scale = np.trace(np.cov(F.T)) if F.shape[0] > 1 else 1.0
+        grid = scale * np.logspace(-4, 2, 13)
+        strat = int(np.unique(yk, return_counts=True)[1].min())
+        cv = (StratifiedKFold if strat >= n_inner else KFold)(n_inner, shuffle=True, random_state=seed)
+        splits = list(cv.split(F, yk))
+        errs = []
+        for lam in grid:
+            e = 0.0
+            for a, b in splits:
+                w, c = _ridge_fit(F[a], yk[a], lam, w0, b0)
+                e += float(((F[b] @ w + c - yk[b]) ** 2).sum())
+            errs.append(e)
+        lam = float(grid[int(np.argmin(errs))])
+        for a, b in splits:
+            w, c = _ridge_fit(F[a], yk[a], lam, w0, b0)
+            oof[rows[b]] = F[b] @ w + c
+        w, c = _ridge_fit(F, yk, lam, w0, b0)
+        test += (Ft @ w + c) / len(models)
+        chosen.append(round(lam / scale, 5))
+    del models
+    return oof.astype(np.float32), test.astype(np.float32), {"lam_over_trace": chosen, "prior": prior}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", type=Path, required=True)
@@ -699,6 +765,10 @@ def main():
     if "finetune" in args.methods:
         oof, test, extra = finetune(args.arch, ckpts, X, y, folds, dev, seed=args.seed)
         rows.append(evaluate("finetune", oof, test, base, y, folds, extra))
+    for name, prior in (("ridge_head", False), ("ridge_head_prior", True)):
+        if name in args.methods:
+            oof, test, extra = ridge_head(args.arch, ckpts, X, y, folds, dev, prior, seed=args.seed)
+            rows.append(evaluate(name, oof, test, base, y, folds, extra))
     if "agent" in args.methods:
         tag = args.model.replace("/", "_")
         work = Path("/tmp") / f"wedit_{args.seed}_{tag}_{int(time.time())}"  # holds no test rows, no paths
