@@ -95,8 +95,20 @@ Reading (Gemini Helium, `google/gemini-helium`, commit 616c108, Dec 20-21):
   Linear layer by ridge on its own OOF rows (penalty by inner CV, no LLM; commit 895f650) gives
   -0.017 to -0.010 with fixed thresholds and -0.006 to +0.015 refit; shrinking toward the trained
   head gives -0.003 to +0.006 / -0.005 to +0.010. Helium is above both on every seed.
-- Open: a classic baseline with the same richer inputs Helium built (ridge on multi-block pooled
-  features) is not run yet, nor a second dataset; 3 seeds on one competition.
+- What the exported weights show: Helium rewrote whole late blocks (fold 0: blocks.6 on seed 1,
+  blocks.4-6 on seed 2, blocks.5 BN and blocks.6 on seed 42; relative change about 1.0), i.e. it
+  compiled a new readout into the network's own weights.
+- A classic readout on the same kind of inputs (pooled outputs of blocks 3-6 plus the pre-logit
+  features, linear or RBF kernel ridge, per fold model on its own OOF rows, penalty by inner CV;
+  commit d23f4e2) nearly matches Helium once thresholds are refit for every method: kernel ridge
+  +0.020 / +0.004 / +0.022 vs Helium +0.033 / +0.008 / +0.017 (seeds 42 / 1 / 2). Helium is
+  ahead on two seeds and behind on one, all within each other's CIs. With fixed thresholds Helium
+  is far ahead (+0.023 to +0.035 vs -0.005 to +0.006), because it tuned its output for QWK at the
+  fixed cutoffs while the ridge readouts minimise squared error.
+- Reading: the LLM found by itself, and wrote into the weights, an edit about as good as a
+  standard closed-form readout over intermediate features. We have no evidence yet that it beats
+  that readout. Open: a second dataset, more seeds, Helium's refit thresholds are fit on OOF rows
+  its edit had seen (biased against it), and model cost (about 30 minutes of Helium per seed).
 
 Reading (earlier runs, before Helium):
 - After the gate, the LLM arm improved one seed by +0.002 QWK and left the other two unchanged;
@@ -133,6 +145,8 @@ Test QWK delta against `none`, fixed thresholds [95% CI] / thresholds refit on O
 | Gemini 4 Neon | no edit delivered (3 attempts) | no edit delivered | not run |
 | ridge refit of the head, no LLM (`ridge_head`) | -0.0170 [-0.034, 0.001] / +0.0096 [-0.006, 0.027] | -0.0109 [-0.031, 0.010] / -0.0062 [-0.021, 0.009] | -0.0100 [-0.027, 0.009] / +0.0149 [0.001, 0.029] |
 | same, shrunk toward the trained head (`ridge_head_prior`) | -0.0029 [-0.011, 0.006] / +0.0036 [-0.007, 0.015] | +0.0056 [-0.003, 0.016] / -0.0054 [-0.014, 0.002] | -0.0021 [-0.011, 0.008] / +0.0100 [-0.001, 0.022] |
+| ridge on pooled block 3-6 + head features, no LLM (`multi_ridge`) | -0.0008 [-0.015, 0.016] / +0.0153 [-0.002, 0.034] | -0.0044 [-0.023, 0.016] / -0.0037 [-0.019, 0.011] | +0.0058 [-0.011, 0.022] / +0.0190 [0.006, 0.032] |
+| RBF kernel ridge on the same features, no LLM (`multi_kridge`) | -0.0007 [-0.014, 0.015] / +0.0196 [0.004, 0.038] | -0.0050 [-0.023, 0.016] / +0.0044 [-0.012, 0.020] | +0.0033 [-0.014, 0.019] / +0.0215 [0.009, 0.034] |
 | Gemini Helium, single-message history | +0.0350 [0.022, 0.050] / +0.0326 [0.016, 0.048] | +0.0244 [0.007, 0.042] / +0.0079 [-0.008, 0.024] | +0.0231 [0.008, 0.038] / +0.0174 [0.004, 0.032] |
 
 Reading:
