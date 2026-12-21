@@ -81,7 +81,19 @@ Neon behaves like Flash: it prefers low_rank on squeeze-excitation layers, wins 
 (+0.003 after the gate) and fails on the other two. Ungated means: Neon -0.0026, Flash -0.0019,
 random -0.0011. A larger model did not make the editor reliable on this setup.
 
-Reading:
+Reading (Gemini Helium, `google/gemini-helium`, commit 616c108, Dec 20-21):
+- Helium is the first editor with a gain whose CI excludes zero on all three seeds with fixed
+  thresholds (+0.023 to +0.035), and on two of three with refit thresholds. It beats refitting the
+  thresholds, random edits, the short fine-tune and Flash on every seed. It answered every turn
+  (no empty replies), used 25 turns per seed and 30-33 minutes of model time; seed 42 ended without
+  FINAL and was judged on the best weights it checked with score() (OOF 0.876).
+- What it did: in all three seeds its main tool was a closed-form ridge refit of the last layers on
+  OOF features (with a penalty searched by fold-held-out correlation), plus some BN and conv-head
+  statistics. That is a weight edit, but it is also a classic closed-form baseline that this table
+  does not have yet. Until a no-LLM "ridge refit of the head on OOF features" baseline is run, the
+  result says that an LLM can find and apply this fix by itself, not that it beats it.
+
+Reading (earlier runs, before Helium):
 - After the gate, the LLM arm improved one seed by +0.002 QWK and left the other two unchanged;
   random improved none. That is inside seed-to-seed noise, so no claim of a gain yet.
 - Without the gate, edits that looked best on the select half hurt the held-out half on average
@@ -114,6 +126,7 @@ Test QWK delta against `none`, fixed thresholds [95% CI] / thresholds refit on O
 | Gemini 3 Flash, chat history | +0.0053 [-0.001, 0.013] / -0.0037 | +0.0131 [-0.004, 0.030] / +0.0018 | worker crashed |
 | Gemini 3 Flash, single-message history | +0.0013 [-0.004, 0.008] / +0.0019 | not run | not run |
 | Gemini 4 Neon | no edit delivered (3 attempts) | no edit delivered | not run |
+| Gemini Helium, single-message history | +0.0350 [0.022, 0.050] / +0.0326 [0.016, 0.048] | +0.0244 [0.007, 0.042] / +0.0079 [-0.008, 0.024] | +0.0231 [0.008, 0.038] / +0.0174 [0.004, 0.032] |
 
 Reading:
 - No LLM run beat the simple baselines. Flash's fixed-threshold gains match what refitting the
