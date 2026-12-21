@@ -698,6 +698,76 @@ def ridge_head(arch, ckpts, X, y, folds, dev, prior, n_inner=5, seed=0):
     return oof.astype(np.float32), test.astype(np.float32), {"lam_over_trace": chosen, "prior": prior}
 
 
+def _multi_features(m, X, idx, dev, blocks=(3, 4, 5, 6), bs=64):
+    """Global-average-pooled outputs of intermediate blocks plus the pre-logit features."""
+    import torch
+
+    mean = torch.tensor([0.485, 0.456, 0.406], device=dev).view(1, 3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225], device=dev).view(1, 3, 1, 1)
+    grabbed = {}
+    hooks = [m.blocks[b].register_forward_hook(
+        lambda _m, _i, o, b=b: grabbed.__setitem__(b, o.float().mean((2, 3)))) for b in blocks]
+    out = []
+    try:
+        with torch.no_grad():
+            for s in range(0, len(idx), bs):
+                xb = torch.from_numpy(np.ascontiguousarray(X[idx[s:s + bs]])).to(dev)
+                xb = (xb.permute(0, 3, 1, 2).float() / 255.0 - mean) / std
+                with torch.autocast(dev, enabled=dev == "cuda"):
+                    f = m.forward_head(m.forward_features(xb), pre_logits=True)
+                out.append(torch.cat([grabbed[b] for b in blocks] + [f.float()], 1).cpu().numpy())
+    finally:
+        for h in hooks:
+            h.remove()
+    return np.concatenate(out).astype(np.float64)
+
+
+def multi_readout(arch, ckpts, X, y, folds, dev, kernel, n_inner=5, seed=0):
+    """Classic no-LLM readout on the same kind of inputs Helium built: pooled features of blocks
+    3-6 plus the pre-logit features, standardized, from each fold model on its own OOF rows.
+    kernel=False: linear ridge; kernel=True: RBF kernel ridge (median-heuristic width x grid).
+    Penalty (and width) by inner CV on MSE; OOF from inner cross-fit, test from the full fit."""
+    from sklearn.kernel_ridge import KernelRidge
+    from sklearn.linear_model import Ridge
+    from sklearn.model_selection import KFold, StratifiedKFold
+
+    models = load_models(arch, ckpts, dev)
+    te = np.where(folds < 0)[0]
+    oof = np.full(len(folds), np.nan)
+    test = np.zeros(len(te))
+    chosen = []
+    for k, m in enumerate(models):
+        rows = np.where(folds == k)[0]
+        F, Ft, yk = _multi_features(m, X, rows, dev), _multi_features(m, X, te, dev), y[rows].astype(np.float64)
+        mu, sd = F.mean(0), F.std(0) + 1e-6
+        F, Ft = (F - mu) / sd, (Ft - mu) / sd
+        if kernel:
+            d2 = ((F[:, None, :] - F[None, :, :]) ** 2).sum(-1)
+            g0 = 1.0 / np.median(d2[d2 > 0])
+            grid = [(a, g0 * gm) for a in np.logspace(-4, 2, 7) for gm in (0.25, 1.0, 4.0)]
+            make = lambda p: KernelRidge(alpha=p[0], kernel="rbf", gamma=p[1])
+        else:
+            grid = [(a,) for a in np.logspace(-2, 5, 15)]
+            make = lambda p: Ridge(alpha=p[0])
+        strat = int(np.unique(yk, return_counts=True)[1].min())
+        cv = (StratifiedKFold if strat >= n_inner else KFold)(n_inner, shuffle=True, random_state=seed)
+        splits = list(cv.split(F, yk))
+        errs = []
+        for prm in grid:
+            e = 0.0
+            for a, b in splits:
+                r = make(prm).fit(F[a], yk[a])
+                e += float(((r.predict(F[b]) - yk[b]) ** 2).sum())
+            errs.append(e)
+        prm = grid[int(np.argmin(errs))]
+        for a, b in splits:
+            oof[rows[b]] = make(prm).fit(F[a], yk[a]).predict(F[b])
+        test += make(prm).fit(F, yk).predict(Ft) / len(models)
+        chosen.append([round(float(v), 6) for v in prm])
+    del models
+    return oof.astype(np.float32), test.astype(np.float32), {"params": chosen, "n_features": int(F.shape[1])}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", type=Path, required=True)
@@ -768,6 +838,10 @@ def main():
     for name, prior in (("ridge_head", False), ("ridge_head_prior", True)):
         if name in args.methods:
             oof, test, extra = ridge_head(args.arch, ckpts, X, y, folds, dev, prior, seed=args.seed)
+            rows.append(evaluate(name, oof, test, base, y, folds, extra))
+    for name, kern in (("multi_ridge", False), ("multi_kridge", True)):
+        if name in args.methods:
+            oof, test, extra = multi_readout(args.arch, ckpts, X, y, folds, dev, kern, seed=args.seed)
             rows.append(evaluate(name, oof, test, base, y, folds, extra))
     if "agent" in args.methods:
         tag = args.model.replace("/", "_")
