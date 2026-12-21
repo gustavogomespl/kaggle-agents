@@ -89,9 +89,14 @@ Reading (Gemini Helium, `google/gemini-helium`, commit 616c108, Dec 20-21):
   FINAL and was judged on the best weights it checked with score() (OOF 0.876).
 - What it did: in all three seeds its main tool was a closed-form ridge refit of the last layers on
   OOF features (with a penalty searched by fold-held-out correlation), plus some BN and conv-head
-  statistics. That is a weight edit, but it is also a classic closed-form baseline that this table
-  does not have yet. Until a no-LLM "ridge refit of the head on OOF features" baseline is run, the
-  result says that an LLM can find and apply this fix by itself, not that it beats it.
+  statistics, features pooled from earlier blocks (B3-B5, spatial grids, RBF and whitening
+  transforms) and fold-ensemble weights.
+- The plain closed-form baseline does not explain the gain: refitting each fold model's final
+  Linear layer by ridge on its own OOF rows (penalty by inner CV, no LLM; commit 895f650) gives
+  -0.017 to -0.010 with fixed thresholds and -0.006 to +0.015 refit; shrinking toward the trained
+  head gives -0.003 to +0.006 / -0.005 to +0.010. Helium is above both on every seed.
+- Open: a classic baseline with the same richer inputs Helium built (ridge on multi-block pooled
+  features) is not run yet, nor a second dataset; 3 seeds on one competition.
 
 Reading (earlier runs, before Helium):
 - After the gate, the LLM arm improved one seed by +0.002 QWK and left the other two unchanged;
@@ -126,6 +131,8 @@ Test QWK delta against `none`, fixed thresholds [95% CI] / thresholds refit on O
 | Gemini 3 Flash, chat history | +0.0053 [-0.001, 0.013] / -0.0037 | +0.0131 [-0.004, 0.030] / +0.0018 | worker crashed |
 | Gemini 3 Flash, single-message history | +0.0013 [-0.004, 0.008] / +0.0019 | not run | not run |
 | Gemini 4 Neon | no edit delivered (3 attempts) | no edit delivered | not run |
+| ridge refit of the head, no LLM (`ridge_head`) | -0.0170 [-0.034, 0.001] / +0.0096 [-0.006, 0.027] | -0.0109 [-0.031, 0.010] / -0.0062 [-0.021, 0.009] | -0.0100 [-0.027, 0.009] / +0.0149 [0.001, 0.029] |
+| same, shrunk toward the trained head (`ridge_head_prior`) | -0.0029 [-0.011, 0.006] / +0.0036 [-0.007, 0.015] | +0.0056 [-0.003, 0.016] / -0.0054 [-0.014, 0.002] | -0.0021 [-0.011, 0.008] / +0.0100 [-0.001, 0.022] |
 | Gemini Helium, single-message history | +0.0350 [0.022, 0.050] / +0.0326 [0.016, 0.048] | +0.0244 [0.007, 0.042] / +0.0079 [-0.008, 0.024] | +0.0231 [0.008, 0.038] / +0.0174 [0.004, 0.032] |
 
 Reading:
